@@ -198,7 +198,7 @@ def report(path: Path) -> str:
     out = ["| tier | mode | correct | mean cost $ | mean s | mean LLM calls | "
            "mean input tokens (all) | mean output |", "|" + "---|" * 8]
     for tier in ("simple", "medium", "multi", "ALL"):
-        for mode in ("classic", "code"):
+        for mode in ("classic", "code", "code-inline"):
             rs = [r for r in rows if r["mode"] == mode and tier in (r["tier"], "ALL")]
             if not rs:
                 continue

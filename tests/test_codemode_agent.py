@@ -118,3 +118,13 @@ def test_execute_in_code_mode_runs_sandbox():
     res = fc.requests[1]["messages"][-1]["content"][0]
     assert res["content"].strip() == "200.0" and not res["is_error"]
     assert rec.data_calls == 1 and rec.tool_seconds > 0
+
+
+def test_code_inline_has_one_tool_with_the_api_in_its_description():
+    _, fc = run([final()], "code-inline")
+    tools = fc.requests[0]["tools"]
+    assert [t["name"] for t in tools] == ["execute"]
+    assert "crypto.coin_overview(coin_id: str) -> dict" in tools[0]["description"]
+    assert agent.CODE_TOOLS[1]["description"] in tools[0]["description"]   # same base text
+    rec, _ = run([tool_use("search_api", {"query": ""}), final()], "code-inline")
+    assert rec.data_calls == 0      # search_api is not a tool in this mode -> refused as unknown

@@ -4,6 +4,8 @@ agent.py: one hand-written tool-use loop, two ways to give Claude the same data.
     classic    6 tools, one per API function. Every tool result lands in the context.
     code       2 tools: search_api(query) and execute(code). The code runs in the
                sandbox (executor.py); only what it print()s lands in the context.
+    code-inline 1 tool: execute(code), with the whole API (signatures + docs) inside its
+               description, so no search_api round-trip (fits when the API is small).
 
 Everything else is identical on purpose, so the benchmark compares only the tool surface:
 same model, same effort, same caching, same data functions (api.OPS), same descriptions
@@ -48,6 +50,12 @@ SYSTEM = {
         "execute tool. If you do not know the functions yet, call search_api first. "
         "Do the looping, filtering and arithmetic inside the code and print() only what "
         "you need for the answer. Prefer one execute call per question."
+    ),
+    "code-inline": SYSTEM_BASE + (
+        " To get data, write Python that uses the `crypto` module (documented in the execute "
+        "tool) and run it with the execute tool. Do the looping, filtering and arithmetic "
+        "inside the code and print() only what you need for the answer. Prefer one execute "
+        "call per question."
     ),
 }
 
@@ -104,6 +112,14 @@ CODE_TOOLS = [
 ]
 
 
+def inline_tools(ops: dict[str, api.Op] = api.OPS) -> list[dict]:
+    """execute only; the API reference travels in its description (same text search_api returns)."""
+    execute = dict(CODE_TOOLS[1])
+    execute["description"] = (CODE_TOOLS[1]["description"] + "\n\nThe `crypto` API:\n\n"
+                              + api.search_api("", ops))
+    return [execute]
+
+
 @dataclass
 class LLMCall:
     input: int
@@ -152,7 +168,7 @@ async def _run_tool(mode: str, name: str, args: dict, ops: dict[str, api.Op],
         except Exception as e:  # same rule as the executor: report, never crash the loop
             return f"{name} failed on the host: {type(e).__name__}", True
         return json.dumps(result), "error" in result
-    if name == "search_api":
+    if name == "search_api" and mode == "code":
         return api.search_api(str(args.get("query", "")), ops), False
     if name == "execute":
         r = await executor.execute(str(args.get("code", "")), ops=ops)
@@ -166,7 +182,8 @@ async def run(question: str, mode: str, *, client=None, ops: dict[str, api.Op] =
     if mode not in SYSTEM:
         raise ValueError(f"mode must be one of {sorted(SYSTEM)}")
     client = client or anthropic.AsyncAnthropic()
-    tools = classic_tools(ops) if mode == "classic" else CODE_TOOLS
+    tools = {"classic": classic_tools, "code": lambda _ops: CODE_TOOLS,
+             "code-inline": inline_tools}[mode](ops)
     messages: list[dict] = [{"role": "user", "content": question}]
     rec = RunRecord(mode, question)
     start = time.perf_counter()
