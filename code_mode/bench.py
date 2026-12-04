@@ -111,6 +111,42 @@ async def _most_volatile_trending():
     return {"sym": best, "vol": vol[best]}
 
 
+# ── hard tier (4 Dec): dependent steps + arithmetic, to break the 24/24 ceiling ──
+async def _risk_adjusted_movers():
+    out = {}
+    for c in (await coingecko.top_movers(50))["coins"]:
+        h = await coingecko.price_history(c["coin_id"], 30)
+        if "error" not in h and h["daily_volatility_pct"]:
+            out[c["symbol"]] = h["performance_pct"] / h["daily_volatility_pct"]
+    best = max(out, key=out.get)
+    return {"sym": best, "ratio": out[best]}
+
+
+async def _trending_beat_btc_macd():
+    btc = (await coingecko.price_history("bitcoin", 30))["performance_pct"]
+    syms = set()
+    for c in (await coingecko.trending_coins())["coins"]:
+        h = await coingecko.price_history(c["coin_id"], 30)
+        if "error" in h or h["performance_pct"] <= btc:
+            continue
+        ti = await coingecko.technical_indicators(c["coin_id"], 90)
+        if "error" not in ti and ti["histogram"] > 0:
+            syms.add(c["symbol"])
+    return {"syms": syms}
+
+
+async def _deepest_drawdown_movers():
+    # "current price" has two valid readings: the last daily close of the history, or the live
+    # price in the movers list (the pilot run on 4 Dec used both). The grader accepts either.
+    hist, live = {}, {}
+    for c in (await coingecko.top_movers(50))["coins"]:
+        h = await coingecko.price_history(c["coin_id"], 90)
+        if "error" not in h:
+            hist[c["symbol"]] = (h["current_price"] / h["period_high"] - 1) * 100
+            live[c["symbol"]] = (c["price_usd"] / h["period_high"] - 1) * 100
+    return {"options": [(min(d, key=d.get), d[min(d, key=d.get)]) for d in (hist, live)]}
+
+
 QUESTIONS = [
     Question("btc_price", "simple",
              "What is Bitcoin's current price in USD? End with one line exactly like "
@@ -154,6 +190,26 @@ QUESTIONS = [
              "'ANSWER: <SYMBOL>, <volatility_pct>'.",
              _most_volatile_trending, lambda a, e: e["sym"].upper() in a.upper()
              and any(_close(n, e["vol"], rel=0.01) for n in _nums(a))),
+    Question("risk_adjusted_movers_top50", "hard",
+             "Take today's top 5 movers among the top 50 coins by market cap. For each, compute "
+             "its 30-day risk-adjusted return = 30-day performance % divided by 30-day daily "
+             "volatility %. Which coin has the HIGHEST ratio? End with one line exactly like "
+             "'ANSWER: <SYMBOL>, <ratio>' (ratio rounded to 2 decimals).",
+             _risk_adjusted_movers, lambda a, e: e["sym"].upper() in a.upper()
+             and any(_close(n, e["ratio"], rel=0.02, abs_=0.02) for n in _nums(a))),
+    Question("trending_beat_btc_macd", "hard",
+             "Which of the coins trending on CoinGecko right now BOTH performed better than "
+             "Bitcoin over the last 30 days AND have a positive MACD histogram (90 days of "
+             "data)? End with one line exactly like 'ANSWER: SYM, SYM, ...' or 'ANSWER: NONE'.",
+             _trending_beat_btc_macd, lambda a, e: _syms(a) == {s.upper() for s in e["syms"]}),
+    Question("deepest_drawdown_movers_top50", "hard",
+             "Take today's top 5 movers among the top 50 coins by market cap. Which one is "
+             "furthest below its 90-day high (current price vs the highest daily price of the "
+             "last 90 days)? End with one line exactly like 'ANSWER: <SYMBOL>, <drawdown_pct>' "
+             "(a negative number, e.g. -42.5).",
+             _deepest_drawdown_movers, lambda a, e: any(
+                 sym.upper() in a.upper() and any(_close(-abs(n), dd, rel=0.01, abs_=0.3) for n in _nums(a))
+                 for sym, dd in e["options"])),
 ]
 
 
@@ -197,7 +253,7 @@ def report(path: Path) -> str:
     rows = [json.loads(ln) for ln in path.read_text().splitlines() if ln.strip()]
     out = ["| tier | mode | correct | mean cost $ | mean s | mean LLM calls | "
            "mean input tokens (all) | mean output |", "|" + "---|" * 8]
-    for tier in ("simple", "medium", "multi", "ALL"):
+    for tier in ("simple", "medium", "multi", "hard", "ALL"):
         for mode in ("classic", "code", "code-inline"):
             rs = [r for r in rows if r["mode"] == mode and tier in (r["tier"], "ALL")]
             if not rs:
